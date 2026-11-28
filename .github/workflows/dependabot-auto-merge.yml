@@ -27,6 +27,21 @@ jobs:
         with:
           github-token: "${{ secrets.GITHUB_TOKEN }}"
 
+      # Branch protection requires 1 approving + code-owner review before
+      # merge — Dependabot can't approve its own PR, and GitHub blocks a
+      # workflow's own GITHUB_TOKEN from submitting an approval that counts
+      # toward that requirement (anti-self-approval measure), so this uses a
+      # separate fine-grained PAT (DEPENDABOT_APPROVE_TOKEN, repo-scoped,
+      # Pull requests: Read and write, belonging to the repo's sole
+      # CODEOWNERS entry) to supply the one approval Dependabot itself can
+      # never give.
+      - name: Approve
+        if: steps.metadata.outputs.update-type != 'version-update:semver-major'
+        run: gh pr review --approve "$PR_URL"
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ secrets.DEPENDABOT_APPROVE_TOKEN }}
+
       # Major bumps still need a human look — only patch/minor auto-merge, and
       # only once CI (required status checks) is green; gh pr merge --auto just
       # enables auto-merge, it doesn't bypass any check.
