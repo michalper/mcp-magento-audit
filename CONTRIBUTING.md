@@ -38,6 +38,10 @@ of them won't merge.
   (see ADR-era notes on the `mcp` SDK, and the Rector/phpcs/phpstan integrations) — follow
   the same standard for anything new that shells out or calls an external API.
 - **Keep PRs scoped to one thing.** A bug fix, one new tool, one refactor — not a mix.
+- **New functionality needs tests.** A new tool or a behavior change to an existing one
+  isn't done until it has corresponding cases in `tests/` — `pytest --cov` reports
+  coverage in CI so a drop is visible in review, even though nothing fails the build
+  on a specific threshold yet.
 
 ## Adding a new MCP tool
 
