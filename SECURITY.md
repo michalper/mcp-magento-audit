@@ -2,8 +2,7 @@
 
 ## Supported Versions
 
-Early-stage project, single `master` branch, no tagged releases yet — only the latest
-commit is supported.
+Early-stage project, single `master` branch — only the latest release is supported.
 
 ## Automated Scanning
 
