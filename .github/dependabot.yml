@@ -9,6 +9,15 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    groups:
+      # init/analyze/upload-sarif are 3 separate `uses:` lines pinned to the
+      # same github/codeql-action commit SHA, which CodeQL requires to
+      # actually match ("Loaded a configuration file for version X, but
+      # running version Y") -- found the hard way when Dependabot bumped
+      # analyze alone in one PR. One grouped PR bumps all of them together.
+      codeql-action:
+        patterns:
+          - "github/codeql-action/*"
 
   - package-ecosystem: "docker"
     directory: "/"

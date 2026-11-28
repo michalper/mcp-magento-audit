@@ -35,10 +35,16 @@ jobs:
             build-mode: none
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: github/codeql-action/init@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4
+      # init/analyze/upload-sarif all come from the same monorepo at the
+      # same tag, so they must be pinned to the identical commit SHA or
+      # CodeQL refuses to run ("Loaded a configuration file for version X,
+      # but running version Y") -- confirmed the hard way when Dependabot
+      # auto-merged a bump to analyze alone here, see dependabot.yml's
+      # github-actions group pinning all three together going forward.
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
-      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           category: "/language:${{ matrix.language }}"

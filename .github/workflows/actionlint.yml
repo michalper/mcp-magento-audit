@@ -25,12 +25,27 @@ concurrency:
 jobs:
   actionlint:
     runs-on: ubuntu-latest
+    env:
+      ACTIONLINT_VERSION: "1.7.12"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      # A pinnable-by-SHA action instead of the `curl | bash` installer
-      # script actionlint's own README suggests -- OpenSSF Scorecard's
-      # Pinned-Dependencies check flags a download-then-run step like that
-      # regardless of the URL itself being version-pinned.
-      - uses: reviewdog/action-actionlint@ae857e78c1b42b3d0a49637181b09d3d56d402b4 # v1.84.1
-        with:
-          reporter: local
+      # Downloads the pinned release's own published checksums file and
+      # verifies the archive against it before extracting/running anything
+      # -- not a `curl | bash` installer script, which OpenSSF Scorecard's
+      # Pinned-Dependencies check flags as a download-then-run step
+      # regardless of the URL itself naming a specific version.
+      #
+      # (reviewdog/action-actionlint, a pinnable-by-SHA action, was tried
+      # first instead of this -- its `reporter: local` failed outright on
+      # a plain push with "diff command is empty": that reporter mode
+      # needs a PR's diff context to attach comments to, which a push
+      # trigger never has. Not worth fighting a PR-review tool for what's
+      # just a pass/fail CI gate here.)
+      - name: Download and verify actionlint
+        run: |
+          curl -sSLO "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_checksums.txt"
+          curl -sSLO "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          sha256sum --ignore-missing -c "actionlint_${ACTIONLINT_VERSION}_checksums.txt"
+          tar xzf "actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" actionlint
+      - name: Check workflow files
+        run: ./actionlint -color
