@@ -90,14 +90,14 @@ import re
 import subprocess
 import xml.etree.ElementTree as ET  # nosec B405 - ET's default (expat) parser never resolves external entities, so no XXE; entity-expansion DoS isn't addressed here, same as this project's other XML/JSON parsing
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from ._process import extract_json as _extract_json
 from ._process import run as _run_process
-from .composer import ProjectError
+from .composer import Project, ProjectError
 from .composer import load_project as _load_project
 
 STANDARD = "Magento2"
@@ -412,15 +412,22 @@ def _run_rector(project_path: Path) -> tuple[ToolRun, tuple[Issue, ...]]:
     )
 
 
-def _discover_vendor_modules(project_path: Path) -> list[Path] | None:
+def _discover_vendor_modules(
+    project_path: Path, project: Project | None = None
+) -> list[Path] | None:
     """Third-party (non-`magento/*`) `magento2-module` packages actually
     present under `vendor/`. Returns None when composer.lock/composer.json
     couldn't be read at all (can't determine the target list — different
-    from a project that has them but legitimately has no such packages)."""
-    try:
-        project = _load_project(project_path)
-    except ProjectError:
-        return None
+    from a project that has them but legitimately has no such packages).
+
+    `project`, when the caller already loaded one (e.g. `upgrade_plan.build`,
+    which needs it for `check_updates` too), is reused as-is instead of
+    re-reading and re-parsing composer.json/composer.lock from disk."""
+    if project is None:
+        try:
+            project = _load_project(project_path)
+        except ProjectError:
+            return None
 
     vendor_root = (project_path / "vendor").resolve()
     targets = []
@@ -433,8 +440,10 @@ def _discover_vendor_modules(project_path: Path) -> list[Path] | None:
     return targets
 
 
-def _run_vendor_phpcs(project_path: Path) -> tuple[ToolRun, tuple[Path, ...], tuple[Issue, ...]]:
-    targets = _discover_vendor_modules(project_path)
+def _run_vendor_phpcs(
+    project_path: Path, project: Project | None = None
+) -> tuple[ToolRun, tuple[Path, ...], tuple[Issue, ...]]:
+    targets = _discover_vendor_modules(project_path, project)
     if targets is None:
         reason = (
             "no composer.json/composer.lock — can't determine third-party vendor/ Magento modules"
@@ -520,20 +529,46 @@ def _declared_classes(file_path: Path) -> list[tuple[str, str]]:
     return declared
 
 
-def _index_classes_by_name(root: Path) -> dict[str, list[tuple[str, Path]]]:
-    """One pass over every `.php` file under `root`, indexed by bare class
-    name — so looking up whether a given app/code class exists in core is an
-    O(1) dict lookup instead of a filesystem walk per candidate."""
+class PhpClassScan(NamedTuple):
+    by_name: dict[str, list[tuple[str, Path]]]
+    fqcns: set[str]
+
+
+def _scan_php_classes(root: Path, index_under: Path | None = None) -> PhpClassScan:
+    """One pass over every `.php` file under `root`: both the by-bare-name
+    index (`core_overrides` needs "is there a class with this short name" —
+    an O(1) dict lookup instead of a filesystem walk per candidate) and the
+    flat FQCN set (`dangling_references` needs "does this exact FQCN
+    exist") come from the same `_declared_classes` call per file, so a
+    shared `vendor/` or `app/code` tree is only read and regexed once for
+    both checks instead of once each (they used to each walk it on their
+    own).
+
+    `index_under`, when given, skips adding a class to the index unless it's
+    under that subtree of `root` — `core_overrides` only cares about
+    vendor/magento, so there's no point building index entries (vs. just the
+    flat FQCN set, which `dangling_references` needs from all of `root`) for
+    the rest of a large vendor/ tree that it would discard anyway. A
+    nonexistent `root` yields no files at all (`rglob` on a missing
+    directory simply produces nothing), same as the caller not asking for a
+    scan in the first place."""
     index: dict[str, list[tuple[str, Path]]] = {}
+    fqcns: set[str] = set()
     for php_file in root.rglob("*.php"):
         if not php_file.is_file():
             continue
         for fqcn, name in _declared_classes(php_file):
-            index.setdefault(name, []).append((fqcn, php_file))
-    return index
+            fqcns.add(fqcn)
+            if index_under is None or index_under in php_file.parents:
+                index.setdefault(name, []).append((fqcn, php_file))
+    return PhpClassScan(index, fqcns)
 
 
-def _scan_core_overrides(project_path: Path) -> tuple[ToolRun, tuple[Issue, ...]]:
+def _scan_core_overrides(
+    project_path: Path,
+    app_classes_future: Future[PhpClassScan],
+    vendor_classes_future: Future[PhpClassScan],
+) -> tuple[ToolRun, tuple[Issue, ...]]:
     app_code_dir = project_path / "app" / "code"
     vendor_magento_dir = project_path / "vendor" / "magento"
 
@@ -544,12 +579,18 @@ def _scan_core_overrides(project_path: Path) -> tuple[ToolRun, tuple[Issue, ...]
         return ToolRun(scanned=False, reason=reason, target=""), ()
 
     def _scan() -> tuple[Issue, ...]:
+        # An OSError raised while walking the shared tree propagates from
+        # `.result()` here same as it would from a plain filesystem walk
+        # inlined into this function, so `_run_filesystem_scan` below still
+        # catches it and reports this check's own scanned=False.
+        app_index = app_classes_future.result().by_name
+        vendor_index = vendor_classes_future.result().by_name
+
         issues: list[Issue] = []
-        vendor_index = _index_classes_by_name(vendor_magento_dir)
-        for app_file in app_code_dir.rglob("*.php"):
-            if not app_file.is_file():
-                continue
-            for fqcn, name in _declared_classes(app_file):
+        for name, app_entries in app_index.items():
+            for fqcn, app_file in app_entries:
+                # vendor_index was built with index_under=vendor_magento_dir,
+                # so every entry here is already under vendor/magento.
                 for vendor_fqcn, vendor_file in vendor_index.get(name, ()):
                     if vendor_fqcn != fqcn:
                         continue
@@ -578,55 +619,31 @@ def _scan_core_overrides(project_path: Path) -> tuple[ToolRun, tuple[Issue, ...]
     )
 
 
-def _known_fqcns(root: Path) -> set[str]:
-    """Every FQCN declared under `root` — reuses `_declared_classes`'s PHP
-    class-declaration scan, flattened into a plain existence set rather than
-    `_index_classes_by_name`'s by-bare-name index (that index answers "is
-    there a class with this short name"; this answers "does this exact FQCN
-    exist", which is what a di.xml/events.xml/... reference needs)."""
-    fqcns: set[str] = set()
-    for php_file in root.rglob("*.php"):
-        if not php_file.is_file():
-            continue
-        for fqcn, _name in _declared_classes(php_file):
-            fqcns.add(fqcn)
-    return fqcns
-
-
-def _virtual_type_names(root: Path) -> set[str]:
-    """Every `<virtualType name="...">` declared in any `di.xml` under
-    `root` — a virtualType is a DI-container alias, not a real class, but is
-    just as valid a `preference`/`plugin`/`observer`/`job` target as one."""
-    names: set[str] = set()
-    for di_file in root.rglob("di.xml"):
-        if not di_file.is_file():
-            continue
-        try:
-            tree = ET.parse(di_file)  # nosec B314 - expat doesn't resolve external entities
-        except ET.ParseError:
-            continue
-        for virtual_type in tree.getroot().iter("virtualType"):
-            name = virtual_type.get("name")
-            if name:
-                names.add(name.lstrip("\\"))
-    return names
-
-
-def _xml_class_references(xml_file: Path) -> list[str]:
+def _scan_xml_file(xml_file: Path) -> tuple[list[str], set[str]]:
     """Attribute values naming a PHP class, from the handful of (tag,
     attribute) pairs in `XML_REFERENCE_ATTRS` — covers di.xml, events.xml,
     crontab.xml, layout XML and indexer.xml in one pass, since each tag name
-    only ever appears in one of those dialects."""
+    only ever appears in one of those dialects — plus any `virtualType`
+    declarations in the same file (a virtualType is a DI-container alias,
+    not a real class, but just as valid a `preference`/`plugin`/`observer`/
+    `job` target as one). di.xml has both; parsing it once here in a single
+    pass instead of via two separate functions/walks avoids `ET.parse`-ing
+    it twice."""
     try:
         tree = ET.parse(xml_file)  # nosec B314 - expat doesn't resolve external entities
     except ET.ParseError:
-        return []
-    return [
-        value
-        for element in tree.getroot().iter()
-        for attr in XML_REFERENCE_ATTRS.get(element.tag, ())
-        if (value := element.get(attr))
-    ]
+        return [], set()
+    references: list[str] = []
+    virtual_types: set[str] = set()
+    for element in tree.getroot().iter():
+        references.extend(
+            value
+            for attr in XML_REFERENCE_ATTRS.get(element.tag, ())
+            if (value := element.get(attr))
+        )
+        if element.tag == "virtualType" and (name := element.get("name")):
+            virtual_types.add(name.lstrip("\\"))
+    return references, virtual_types
 
 
 def _graphql_class_references(schema_file: Path) -> list[str]:
@@ -647,7 +664,11 @@ def _resolves(candidate: str, known: set[str], virtual_types: set[str]) -> bool:
     return False
 
 
-def _scan_dangling_references(project_path: Path) -> tuple[ToolRun, tuple[Issue, ...]]:
+def _scan_dangling_references(
+    project_path: Path,
+    app_classes_future: Future[PhpClassScan],
+    vendor_classes_future: Future[PhpClassScan],
+) -> tuple[ToolRun, tuple[Issue, ...]]:
     app_code_dir = project_path / "app" / "code"
     vendor_dir = project_path / "vendor"
 
@@ -669,17 +690,31 @@ def _scan_dangling_references(project_path: Path) -> tuple[ToolRun, tuple[Issue,
         )
 
     def _scan() -> tuple[Issue, ...]:
-        known = _known_fqcns(app_code_dir)
-        virtual_types = _virtual_type_names(app_code_dir)
+        # An OSError raised while walking the shared tree propagates from
+        # `.result()` here same as it would from a plain filesystem walk
+        # inlined into this function, so `_run_filesystem_scan` below still
+        # catches it and reports this check's own scanned=False.
+        known = app_classes_future.result().fqcns
+        virtual_types: set[str] = set()
         if vendor_dir.is_dir():
-            known |= _known_fqcns(vendor_dir)
-            virtual_types |= _virtual_type_names(vendor_dir)
+            known = known | vendor_classes_future.result().fqcns
+            for di_file in vendor_dir.rglob("di.xml"):
+                if not di_file.is_file():
+                    continue
+                _refs, file_virtual_types = _scan_xml_file(di_file)
+                virtual_types |= file_virtual_types
 
         issues: list[Issue] = []
+        xml_refs: list[tuple[Path, list[str]]] = []
         for xml_file in app_code_dir.rglob("*.xml"):
             if not xml_file.is_file():
                 continue
-            for value in _xml_class_references(xml_file):
+            references, file_virtual_types = _scan_xml_file(xml_file)
+            virtual_types |= file_virtual_types
+            xml_refs.append((xml_file, references))
+
+        for xml_file, references in xml_refs:
+            for value in references:
                 candidate = value.lstrip("\\")
                 # A real Magento FQCN always sits under a vendor namespace —
                 # a bare, unqualified token (seen even in core's own di.xml,
@@ -711,21 +746,44 @@ def _cap(issues: tuple[Issue, ...]) -> tuple[Issue, ...]:
     return tuple(prioritized[:MAX_STORED_ISSUES_PER_TOOL])
 
 
-def scan(project_path: Path) -> ModuleRiskResult:
+def scan(project_path: Path, project: Project | None = None) -> ModuleRiskResult:
+    """`project`, when the caller (`upgrade_plan.build`) already loaded one,
+    is reused by `vendor_phpcs` instead of re-reading composer.json/
+    composer.lock from disk."""
+    app_code_dir = project_path / "app" / "code"
+    vendor_dir = project_path / "vendor"
+    vendor_magento_dir = vendor_dir / "magento"
+
     # All 7 checks are independent of one another (each only reads from
     # project_path), so they run concurrently rather than strictly in
     # sequence — the 3 subprocess-based checks release the GIL while
     # waiting on phpcs/phpstan/rector, and the pure-Python regex/XML scans
     # don't contend with them, matching the fan-out already used by
     # upgrade_plan.build()/fleet.overview().
-    with ThreadPoolExecutor(max_workers=7) as executor:
+    with ThreadPoolExecutor(max_workers=9) as executor:
         phpcs_future = executor.submit(_run_phpcs, project_path)
         phpstan_future = executor.submit(_run_phpstan, project_path)
         rector_future = executor.submit(_run_rector, project_path)
-        vendor_phpcs_future = executor.submit(_run_vendor_phpcs, project_path)
+        vendor_phpcs_future = executor.submit(_run_vendor_phpcs, project_path, project)
         object_manager_future = executor.submit(_scan_object_manager_misuse, project_path)
-        core_overrides_future = executor.submit(_scan_core_overrides, project_path)
-        dangling_references_future = executor.submit(_scan_dangling_references, project_path)
+
+        # core_overrides and dangling_references both need every PHP class
+        # declared under app/code and vendor/ — computed once here and
+        # handed to both as futures (resolved lazily inside each one's own
+        # _scan(), so an OSError still surfaces as that check's own
+        # scanned=False via _run_filesystem_scan) instead of each
+        # re-walking and re-regexing the same .php files independently.
+        # `rglob` on a nonexistent directory just yields nothing, so these
+        # don't need an app_code_dir.is_dir()/vendor_dir.is_dir() guard here.
+        app_classes_future = executor.submit(_scan_php_classes, app_code_dir)
+        vendor_classes_future = executor.submit(_scan_php_classes, vendor_dir, vendor_magento_dir)
+
+        core_overrides_future = executor.submit(
+            _scan_core_overrides, project_path, app_classes_future, vendor_classes_future
+        )
+        dangling_references_future = executor.submit(
+            _scan_dangling_references, project_path, app_classes_future, vendor_classes_future
+        )
 
         phpcs_run, phpcs_issues = phpcs_future.result()
         phpstan_run, phpstan_issues = phpstan_future.result()

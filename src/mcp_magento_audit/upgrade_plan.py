@@ -133,7 +133,7 @@ def build(project: Project, target_php: str, target_magento: str) -> UpgradePlan
         update_check_future = executor.submit(
             check_updates, project, target_php=target_php, target_magento=target_magento
         )
-        risk_future = executor.submit(scan_module_risk, project.path)
+        risk_future = executor.submit(scan_module_risk, project.path, project)
         notes_future = executor.submit(release_notes_for_version, target_magento)
         security_future = executor.submit(audit_security, project.path)
         outdated_future = executor.submit(check_outdated, project.path)

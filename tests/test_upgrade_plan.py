@@ -204,7 +204,9 @@ def test_vendor_scope_issues_do_not_produce_blockers(tmp_path, monkeypatch):
         issue_count=1,
         issues=(vendor_issue,),
     )
-    monkeypatch.setattr("mcp_magento_audit.upgrade_plan.scan_module_risk", lambda path: risk)
+    monkeypatch.setattr(
+        "mcp_magento_audit.upgrade_plan.scan_module_risk", lambda path, project: risk
+    )
 
     project = load_project(_write_compatible_project(tmp_path))
     plan = build(project, target_php="8.3", target_magento="2.4.7")
