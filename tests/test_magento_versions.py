@@ -1,6 +1,8 @@
 import json
+import threading
 import urllib.error
 from datetime import UTC, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
@@ -79,3 +81,35 @@ def test_unknown_version_without_any_source(monkeypatch):
     result = mv.php_requirement_for_magento("1.0.0")
     assert result.source == "unknown"
     assert result.php_requirement is None
+
+
+def test_fetch_gets_the_real_url_body():
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b'{"require": {"php": "~8.2.0"}}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        url = f"http://127.0.0.1:{server.server_port}/"
+        assert mv._fetch(url) == '{"require": {"php": "~8.2.0"}}'
+    finally:
+        server.shutdown()
+        thread.join()
+
+
+def test_non_dict_json_response_is_treated_as_no_fetch(monkeypatch):
+    monkeypatch.setattr(mv, "_fetch", lambda url: json.dumps([1, 2, 3]))
+
+    result = mv.php_requirement_for_magento("2.4.7")
+    assert result.source == "hardcoded"
+    assert result.php_requirement == mv.PHP_TABLE["2.4.7"]

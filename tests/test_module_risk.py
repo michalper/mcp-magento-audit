@@ -1,9 +1,30 @@
 import json
 import subprocess
+import sys
 import time
 from pathlib import Path
 
 from mcp_magento_audit import module_risk as mr
+
+
+def test_run_invokes_real_subprocess(tmp_path):
+    result = mr._run([sys.executable, "-c", "print('ok')"], tmp_path)
+
+    assert result.returncode == 0
+    assert "ok" in result.stdout
+
+
+def test_run_vendor_invokes_real_subprocess(tmp_path):
+    result = mr._run_vendor([sys.executable, "-c", "print('ok')"], tmp_path)
+
+    assert result.returncode == 0
+    assert "ok" in result.stdout
+
+
+def test_relative_falls_back_to_original_path_outside_project(tmp_path):
+    outside = "/completely/unrelated/path.php"
+
+    assert mr._relative(outside, tmp_path) == outside
 
 
 def _touch_binary(project_path, relative):
@@ -670,6 +691,23 @@ def test_blank_comments_and_strings_is_not_quadratic_on_unterminated_quotes():
     assert elapsed < 2.0
 
 
+def test_blank_comments_and_strings_handles_hash_and_block_comments():
+    text = (
+        "<?php\n"
+        "# a hash comment mentioning class Foo\n"
+        "/* a block\n"
+        "   comment mentioning class Bar */\n"
+        "echo 'done';\n"
+    )
+
+    blanked = mr._blank_comments_and_strings(text)
+
+    assert "Foo" not in blanked
+    assert "Bar" not in blanked
+    # Line count (and so line numbers for anything matched later) is preserved.
+    assert blanked.count("\n") == text.count("\n")
+
+
 def test_filesystem_scan_oserror_is_not_scanned(tmp_path, monkeypatch):
     """Covers _run_filesystem_scan's OSError branch, shared by
     object_manager_misuse, core_overrides and dangling_references — an
@@ -751,6 +789,37 @@ def test_legacy_schema_flags_upgrade_schema(tmp_path):
     legacy_issues = [i for i in result.issues if i.tool == "legacy_schema"]
     assert len(legacy_issues) == 1
     assert legacy_issues[0].source == "UpgradeSchema.php"
+
+
+def test_scan_xml_file_returns_empty_on_malformed_xml(tmp_path):
+    xml_file = tmp_path / "di.xml"
+    xml_file.write_text("<config><preference for=unterminated></config>")
+
+    references, virtual_types = mr._scan_xml_file(xml_file)
+
+    assert references == []
+    assert virtual_types == set()
+
+
+def test_scan_php_classes_ignores_directory_named_like_a_php_file(tmp_path):
+    (tmp_path / "Weird.php").mkdir()
+    (tmp_path / "Real.php").write_text("<?php\nnamespace Acme;\nclass Real {}\n")
+
+    result = mr._scan_php_classes(tmp_path)
+
+    assert result.fqcns == {"Acme\\Real"}
+
+
+def test_legacy_schema_ignores_directory_named_like_the_target_file(tmp_path):
+    # A directory that happens to match the glob pattern (not realistic
+    # Magento code, but the filesystem allows it) must not be treated as
+    # the file it is matched against.
+    setup_dir = tmp_path / "app" / "code" / "Acme" / "Module" / "Setup"
+    (setup_dir / "InstallSchema.php").mkdir(parents=True)
+
+    result = mr.scan(tmp_path)
+
+    assert [i for i in result.issues if i.tool == "legacy_schema"] == []
 
 
 def test_legacy_schema_ignores_files_outside_setup_directory(tmp_path):
@@ -1070,6 +1139,66 @@ def test_dangling_reference_ignores_bare_non_namespaced_tokens(tmp_path):
     # The bare "SomePlaceholderToken" (no backslash) is never flagged even
     # though it doesn't exist — it's structurally not a possible Magento
     # FQCN, same as the inert placeholder found in core's own di.xml.
+    assert [i for i in result.issues if i.tool == "dangling_reference"] == []
+
+
+def test_dangling_reference_not_flagged_when_graphql_resolver_exists(tmp_path):
+    etc_dir = tmp_path / "app" / "code" / "Acme" / "Foo" / "etc"
+    etc_dir.mkdir(parents=True)
+    (etc_dir / "schema.graphqls").write_text(
+        'type Query {\n'
+        '    acmeFoo: String @resolver(class: "Acme\\\\Foo\\\\Model\\\\Resolver\\\\Existing")\n'
+        "}\n"
+    )
+    resolver_dir = tmp_path / "app" / "code" / "Acme" / "Foo" / "Model" / "Resolver"
+    resolver_dir.mkdir(parents=True)
+    (resolver_dir / "Existing.php").write_text(
+        "<?php\nnamespace Acme\\Foo\\Model\\Resolver;\nclass Existing {}\n"
+    )
+
+    result = mr.scan(tmp_path)
+
+    assert [i for i in result.issues if i.tool == "dangling_reference"] == []
+
+
+def test_dangling_reference_ignores_directories_named_like_scanned_files(tmp_path):
+    # Directories that happen to match the glob patterns used to walk
+    # vendor/di.xml, app/code *.xml and app/code schema.graphqls files —
+    # none of them is a real file, so none should be opened/parsed.
+    (tmp_path / "vendor" / "magento" / "module-foo" / "etc" / "di.xml").mkdir(parents=True)
+    etc_dir = tmp_path / "app" / "code" / "Acme" / "Foo" / "etc"
+    (etc_dir / "weird.xml").mkdir(parents=True)
+    (etc_dir / "schema.graphqls").mkdir(parents=True)
+
+    result = mr.scan(tmp_path)
+
+    assert result.dangling_references.scanned is True
+    assert [i for i in result.issues if i.tool == "dangling_reference"] == []
+
+
+def test_dangling_reference_resolves_against_vendor_virtual_type(tmp_path):
+    vendor_etc_dir = tmp_path / "vendor" / "magento" / "module-foo" / "etc"
+    vendor_etc_dir.mkdir(parents=True)
+    (vendor_etc_dir / "di.xml").write_text(
+        '<?xml version="1.0"?>\n'
+        '<config>\n'
+        '  <virtualType name="Magento\\Foo\\Virtual\\Thing"\n'
+        '               type="Magento\\Foo\\Model\\Real"/>\n'
+        "</config>\n"
+    )
+    app_etc_dir = tmp_path / "app" / "code" / "Acme" / "Foo" / "etc"
+    app_etc_dir.mkdir(parents=True)
+    (app_etc_dir / "di.xml").write_text(
+        '<?xml version="1.0"?>\n'
+        '<config>\n'
+        '  <type name="Magento\\Foo\\Model\\Real">\n'
+        '    <plugin name="acme_foo_plugin" type="Magento\\Foo\\Virtual\\Thing"/>\n'
+        "  </type>\n"
+        "</config>\n"
+    )
+
+    result = mr.scan(tmp_path)
+
     assert [i for i in result.issues if i.tool == "dangling_reference"] == []
 
 

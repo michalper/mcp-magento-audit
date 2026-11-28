@@ -2,9 +2,23 @@ from pathlib import Path
 
 from mcp_magento_audit.composer import load_project
 from mcp_magento_audit.magento_versions import PhpRequirement
-from mcp_magento_audit.updates import check
+from mcp_magento_audit.updates import _verdict_for_package, check
 
 STORE = Path(__file__).parent / "fixtures" / "store"
+
+
+def test_verdict_for_package_without_requirement_is_ok():
+    verdict, reason = _verdict_for_package(None, "8.3")
+
+    assert verdict == "ok"
+    assert "does not declare" in reason
+
+
+def test_verdict_for_package_with_unparsable_requirement_is_unknown():
+    verdict, reason = _verdict_for_package("", "8.3")
+
+    assert verdict == "unknown"
+    assert "cannot evaluate" in reason
 
 
 def test_check_against_target_php(monkeypatch):

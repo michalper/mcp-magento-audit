@@ -1,4 +1,9 @@
+import importlib
+import runpy
+from importlib.metadata import PackageNotFoundError
 from pathlib import Path
+
+from mcp.server.mcpserver import MCPServer
 
 from mcp_magento_audit.magento_versions import PhpRequirement
 from mcp_magento_audit.outdated_packages import OutdatedPackagesResult
@@ -214,3 +219,30 @@ def test_fleet_overview_reports_each_project(monkeypatch):
     assert result["loaded"] == 1
     assert result["errored"] == 1
     assert result["blocked"] == 1
+
+
+def test_version_falls_back_to_empty_string_when_package_not_installed(monkeypatch):
+    import mcp_magento_audit.server as server_module
+
+    def fake_version(name):
+        raise PackageNotFoundError(name)
+
+    monkeypatch.setattr("importlib.metadata.version", fake_version)
+    try:
+        importlib.reload(server_module)
+        assert server_module._VERSION == ""
+    finally:
+        importlib.reload(server_module)
+
+
+def test_main_runs_the_server_over_stdio(monkeypatch):
+    calls = {}
+
+    def fake_run(self, transport=None):
+        calls["transport"] = transport
+
+    monkeypatch.setattr(MCPServer, "run", fake_run)
+
+    runpy.run_module("mcp_magento_audit.server", run_name="__main__")
+
+    assert calls["transport"] == "stdio"

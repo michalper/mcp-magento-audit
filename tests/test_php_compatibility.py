@@ -1,8 +1,16 @@
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 from mcp_magento_audit import php_compatibility as pc
+
+
+def test_run_invokes_real_subprocess(tmp_path):
+    result = pc._run([sys.executable, "-c", "print('ok')"], tmp_path)
+
+    assert result.returncode == 0
+    assert "ok" in result.stdout
 
 
 def _touch_binary(project_path, relative):

@@ -6,7 +6,7 @@ from mcp_magento_audit.composer import load_project
 from mcp_magento_audit.magento_versions import PhpRequirement
 from mcp_magento_audit.module_risk import Issue, ModuleRiskResult, ToolRun
 from mcp_magento_audit.outdated_packages import OutdatedPackage, OutdatedPackagesResult
-from mcp_magento_audit.php_compatibility import PhpCompatibilityResult
+from mcp_magento_audit.php_compatibility import PhpCompatibilityChange, PhpCompatibilityResult
 from mcp_magento_audit.release_notes import ReleaseNotes
 from mcp_magento_audit.security_audit import Advisory, SecurityAuditResult
 from mcp_magento_audit.updates import UpdateCheck
@@ -274,3 +274,36 @@ def test_unverified_signals_lists_every_unscanned_module_risk_check():
         "dangling_references",
         "legacy_schema",
     }
+
+
+def test_code_compatibility_blockers_groups_rules_by_file():
+    update_check = UpdateCheck(
+        project_magento_version="2.4.7",
+        target_magento="2.4.7",
+        target_php="8.3",
+        target_magento_php_requirement="~8.3.0",
+        php_data_source="hardcoded",
+        packages=(),
+        summary={},
+        code_compatibility=PhpCompatibilityResult(
+            checked=True,
+            reason=None,
+            target_php="8.3",
+            changed_file_count=2,
+            changed_files=("app/code/Acme/Foo.php", "app/code/Acme/Bar.php"),
+            changes=(
+                PhpCompatibilityChange(
+                    file="app/code/Acme/Foo.php", line=10, rector_rule="SomeRector"
+                ),
+                PhpCompatibilityChange(
+                    file="app/code/Acme/Foo.php", line=20, rector_rule="OtherRector"
+                ),
+            ),
+        ),
+    )
+
+    blockers = up.code_compatibility_blockers(update_check)
+
+    by_file = {b.description: b.detail for b in blockers}
+    assert by_file["app/code/Acme/Foo.php"] == "OtherRector, SomeRector"
+    assert by_file["app/code/Acme/Bar.php"] == "needs changes for PHP 8.3"

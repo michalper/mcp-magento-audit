@@ -3,6 +3,13 @@ import subprocess
 from mcp_magento_audit import credential_exposure as ce
 
 
+def test_run_git_invokes_real_subprocess(tmp_path):
+    result = ce._run_git(["--version"], tmp_path)
+
+    assert result.returncode == 0
+    assert "git version" in result.stdout
+
+
 def test_not_a_git_repo_is_not_scanned(tmp_path):
     result = ce.check(tmp_path)
 

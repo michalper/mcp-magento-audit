@@ -1,8 +1,16 @@
 import json
 import subprocess
+import sys
 
 from mcp_magento_audit import _process
 from mcp_magento_audit import package_licenses as pl
+
+
+def test_run_invokes_real_subprocess(tmp_path):
+    result = pl._run([sys.executable, "-c", "print('ok')"], tmp_path)
+
+    assert result.returncode == 0
+    assert "ok" in result.stdout
 
 
 def _report(dependencies: dict) -> str:

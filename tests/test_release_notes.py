@@ -170,6 +170,15 @@ def test_listing_failure_is_not_listed(monkeypatch):
     assert "releases listing" in result.reason
 
 
+def test_non_list_listing_response_is_not_listed(monkeypatch):
+    monkeypatch.setattr(rn, "_fetch", lambda url: json.dumps({"message": "not found"}))
+
+    result = rn.release_notes_for_range("2.4.4", "2.4.7")
+
+    assert result.listed is False
+    assert "releases listing" in result.reason
+
+
 def test_range_is_filtered_sorted_and_excludes_from_version(monkeypatch):
     monkeypatch.setattr(
         rn,
