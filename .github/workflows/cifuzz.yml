@@ -13,6 +13,15 @@ permissions:
 jobs:
   fuzzing:
     runs-on: ubuntu-latest
+    permissions:
+      # A job's own permissions block replaces the workflow-level default
+      # rather than adding to it, so contents: read is repeated here
+      # alongside security-events: write, which upload-sarif needs --
+      # without it the upload fails with "Resource not accessible by
+      # integration" (found the hard way: build+run succeeded, only the
+      # SARIF upload step failed).
+      contents: read
+      security-events: write
     # Backstop against GitHub's own 6-hour default job ceiling silently
     # eating runner-minutes if ClusterFuzzLite's build or fuzz step ever
     # wedges -- 300s fuzz-seconds plus a normal build is minutes, not hours.
