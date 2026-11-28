@@ -27,9 +27,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Download actionlint
-        run: bash <(curl -sf https://raw.githubusercontent.com/rhysd/actionlint/v1.7.12/scripts/download-actionlint.bash) 1.7.12
-        shell: bash
-      - name: Check workflow files
-        run: ./actionlint -color
-        shell: bash
+      # A pinnable-by-SHA action instead of the `curl | bash` installer
+      # script actionlint's own README suggests -- OpenSSF Scorecard's
+      # Pinned-Dependencies check flags a download-then-run step like that
+      # regardless of the URL itself being version-pinned.
+      - uses: reviewdog/action-actionlint@ae857e78c1b42b3d0a49637181b09d3d56d402b4 # v1.84.1
+        with:
+          reporter: local

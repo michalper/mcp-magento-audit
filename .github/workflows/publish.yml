@@ -2,6 +2,9 @@ name: Publish to PyPI
 
 # Triggered by publishing a GitHub Release (i.e. tagging a version), not on
 # every push - PyPI releases should be deliberate, not automatic.
+permissions:
+  contents: read
+
 on:
   release:
     types: [published]
@@ -12,12 +15,17 @@ jobs:
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
+      # A job's own permissions block replaces the workflow-level default
+      # entirely rather than adding to it, so contents: read (needed for
+      # actions/checkout) has to be repeated here alongside the one this
+      # job actually needs beyond that default.
+      contents: read
       # Mandatory for PyPI Trusted Publishing (OIDC) - no API token needed.
       id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.12"
 
@@ -27,4 +35,8 @@ jobs:
           python -m build
 
       - name: Publish package distributions to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
+        # pypa's own documented pattern: release/v1 is a branch they keep at
+        # "latest stable v1", not a version tag -- pinned here to that
+        # branch's current commit for Scorecard's Pinned-Dependencies check,
+        # same intent as the floating ref, just reproducible.
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1

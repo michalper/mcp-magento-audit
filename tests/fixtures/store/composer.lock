@@ -4,6 +4,6 @@
     { "name": "legacy/module", "version": "1.0.0", "require": { "php": "^7.4" }, "abandoned": true }
   ],
   "packages-dev": [
-    { "name": "phpunit/phpunit", "version": "9.6.0", "require": { "php": ">=7.3" } }
+    { "name": "phpunit/phpunit", "version": "9.6.33", "require": { "php": ">=7.3" } }
   ]
 }

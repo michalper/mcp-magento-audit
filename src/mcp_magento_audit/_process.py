@@ -9,7 +9,17 @@ import shutil
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
+
+# Legacy TypeVar, not the PEP 695 `def run_composer_json[T](...)` spelling —
+# identical at runtime and under mypy --strict either way, but this module
+# is also imported (via module_risk.py/composer_semver.py) by the
+# ClusterFuzzLite fuzz harnesses in .clusterfuzzlite/, which build and run
+# under OSS-Fuzz's base-builder-python image; that image's own Python
+# (3.11 as of this writing) parses this file before this package's own
+# requires-python ">=3.12" is ever checked, so PEP 695 syntax here would be
+# a hard SyntaxError for every fuzz target, not just an unsupported version.
+_T = TypeVar("_T")
 
 EXEC_PREFIX_ENV_VAR = "MCP_MAGENTO_AUDIT_EXEC_PREFIX"
 
@@ -73,14 +83,14 @@ def find_composer(project_path: Path) -> Path | None:
     return Path(on_path) if on_path else None
 
 
-def run_composer_json[T](
+def run_composer_json(  # noqa: UP047 - PEP 695 `[T]` would break the Python-3.11 fuzz build, see _T above
     project_path: Path,
     *,
     subcommand: str,
     extra_args: list[str],
     runner: Callable[[list[str], Path], subprocess.CompletedProcess[str]],
-    parse: Callable[[str], T],
-) -> tuple[T | None, str | None]:
+    parse: Callable[[str], _T],
+) -> tuple[_T | None, str | None]:
     """Resolves `composer`, runs `subcommand` with `extra_args`, and parses
     its stdout as a JSON report via `parse`. Returns `(parsed, None)` on
     success or `(None, reason)` on any failure (composer not found, the
