@@ -1,5 +1,6 @@
 import json
 import subprocess
+import time
 from pathlib import Path
 
 from mcp_magento_audit import module_risk as mr
@@ -647,6 +648,26 @@ def test_object_manager_misuse_ignores_call_inside_comment_or_string(tmp_path):
 
     om_issues = [i for i in result.issues if i.tool == "object_manager"]
     assert om_issues == []
+
+
+def test_blank_comments_and_strings_is_not_quadratic_on_unterminated_quotes():
+    # Regression test for a real ReDoS found by hand while preparing fuzz
+    # harnesses for this function: a ~40KB file consisting mostly of
+    # alternating double-quote/backslash characters with no actual closing
+    # quote used to take several seconds (the previous regex-based
+    # implementation retried the same failed string-match from scratch at
+    # every quote character). A project's vendor/ can contain third-party
+    # code never written by this project's own author, so a pathological
+    # file like this is plausible input, not just a theoretical one.
+    payload = "<?php " + ('"\\' * 20000)
+    start = time.monotonic()
+    mr._blank_comments_and_strings(payload)
+    elapsed = time.monotonic() - start
+    # The old implementation took ~9s for this exact payload on a normal
+    # dev machine; a generous bound well under that (but well above the
+    # <0.01s the fixed version actually takes) catches a real regression
+    # back to quadratic behavior without being flaky on a slow CI runner.
+    assert elapsed < 2.0
 
 
 def test_filesystem_scan_oserror_is_not_scanned(tmp_path, monkeypatch):

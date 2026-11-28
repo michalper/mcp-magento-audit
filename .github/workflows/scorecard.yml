@@ -1,0 +1,62 @@
+name: OpenSSF Scorecard
+
+# Scores this repo's supply-chain security posture (branch protection, SAST,
+# dependency pinning, token permissions, SBOM, and more) against the
+# community-standard OpenSSF checklist and publishes the result publicly —
+# feeds the README's Scorecard badge. Deliberately NOT triggered by
+# pull_request: GitHub doesn't grant pull_request-triggered runs the
+# id-token: write permission this needs for public result publishing (a
+# security restriction for forked-PR safety, not a config choice here), and
+# that's also the Scorecard project's own documented recommendation for a
+# public repo.
+
+on:
+  branch_protection_rule:
+  schedule:
+    - cron: "20 14 * * 1"
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analysis:
+    runs-on: ubuntu-latest
+    permissions:
+      security-events: write
+      id-token: write
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: results.sarif
+          results_format: sarif
+          publish_results: true
+          fail_on_publish_error: true
+          # Classic branch protection's full settings aren't readable by the
+          # default GITHUB_TOKEN (a GitHub API restriction). Optional: a
+          # fine-grained PAT with Administration: Read-only, stored as a
+          # SCORECARD_TOKEN repo secret, improves the Branch-Protection
+          # check's accuracy — an empty secret is the same as omitting it.
+          repo_token: ${{ secrets.SCORECARD_TOKEN }}
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: SARIF file
+          path: results.sarif
+          retention-days: 5
+
+      - uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4
+        with:
+          sarif_file: results.sarif

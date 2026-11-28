@@ -1,0 +1,31 @@
+name: Dependency Review
+
+# Separate from pip-audit in ci.yml and Dependabot itself: those scan what's
+# already in master on a schedule or after the fact. This one runs at PR
+# time and blocks the PR itself if it introduces a new dependency with an
+# already-known vulnerability — a different point of control, not a
+# duplicate of either.
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dependency-review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5
+        with:
+          # Low severity alone shouldn't block a PR; moderate-and-up should.
+          fail-on-severity: moderate
+          # This project is MIT — block a new dependency that's strong
+          # copyleft (GPL/AGPL), which would require relicensing to keep
+          # distributing it.
+          deny-licenses: GPL-2.0-only, GPL-2.0-or-later, GPL-3.0-only, GPL-3.0-or-later, AGPL-3.0-only, AGPL-3.0-or-later

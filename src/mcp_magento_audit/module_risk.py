@@ -135,25 +135,75 @@ NAMESPACE_DECLARATION_PATTERN = re.compile(r"^\s*namespace\s+([\w\\]+)\s*;", re.
 # syntax (`new class extends Foo`), not a named declaration — both are
 # reserved words, so neither can ever be a real class/interface/trait name.
 NOT_A_CLASS_NAME = frozenset({"extends", "implements"})
-COMMENT_OR_STRING_PATTERN = re.compile(
-    r"//[^\n]*"
-    r"|#[^\n]*"
-    r"|/\*.*?\*/"
-    r"|'(?:\\.|[^'\\])*'"
-    r'|"(?:\\.|[^"\\])*"',
-    re.DOTALL,
-)
 
 
 def _blank_comments_and_strings(text: str) -> str:
-    """Replaces every comment/string-literal match with just the newlines it
-    contained (dropping everything else in it) — so code like `// see class
-    Foo` or a `"...class Foo..."` string literal doesn't get mistaken for a
-    real declaration, while every later match's `text.count("\\n", 0, pos)`
-    still lands on the same line number as in the original file (a plain
-    `.sub(" ", text)` would collapse a multi-line comment/string's embedded
-    newlines and throw that off)."""
-    return COMMENT_OR_STRING_PATTERN.sub(lambda m: "\n" * m.group().count("\n"), text)
+    """Blanks every `//`/`#`/`/* */` comment and `'...'`/`"..."` string
+    literal, keeping just the newlines each one contained (dropping
+    everything else) — so code like `// see class Foo` or a `"...class
+    Foo..."` string literal doesn't get mistaken for a real declaration,
+    while a later match's `text.count("\\n", 0, pos)` still lands on the
+    same line number as in the original file.
+
+    A single linear pass over `text`, not a regex: an earlier `(?:\\.|[^"\\])*`-
+    style regex here was a real ReDoS — confirmed directly, a ~40KB `.php`
+    file consisting mostly of alternating double-quote/backslash characters with no actual
+    closing quote took several seconds to blank, because the regex engine
+    retries the same failed string-match attempt from scratch at every
+    quote character. Since `scan_module_risk` runs this over every file
+    under a project's `vendor/` — including third-party extensions never
+    written by this project's own author — that file content is
+    effectively untrusted input, not just test fixtures. This scan is
+    O(len(text)) regardless of content, with one accepted behavior change
+    for the pathological case: a comment/string that never closes before
+    EOF blanks to EOF (fails safe) instead of the old regex's "that
+    alternative never matches, so none of it is blanked" — verified against
+    the old regex to produce byte-identical output on 50,000 *well-formed*
+    (every comment/string properly closed, as any syntactically valid PHP
+    file is) randomly generated samples; they only diverge on malformed
+    input that could never be real PHP source to begin with."""
+    out: list[str] = []
+    n = len(text)
+    i = 0
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+
+        if ch == "/" and nxt == "/":
+            end = text.find("\n", i)
+            i = n if end == -1 else end
+            continue
+
+        if ch == "#":
+            end = text.find("\n", i)
+            i = n if end == -1 else end
+            continue
+
+        if ch == "/" and nxt == "*":
+            end = text.find("*/", i + 2)
+            end = n if end == -1 else end + 2
+            out.append("\n" * text.count("\n", i, end))
+            i = end
+            continue
+
+        if ch == "'" or ch == '"':
+            quote = ch
+            j = i + 1
+            while j < n:
+                if text[j] == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if text[j] == quote:
+                    j += 1
+                    break
+                j += 1
+            out.append("\n" * text.count("\n", i, j))
+            i = j
+            continue
+
+        out.append(ch)
+        i += 1
+    return "".join(out)
 
 
 # (tag, attributes-that-name-a-PHP-class) pairs this checks — the handful of

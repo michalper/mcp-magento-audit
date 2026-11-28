@@ -244,3 +244,37 @@ All eight originally-planned tools (`get_project_status`, `check_updates`, `scan
       this surfaced (5 `PERF401` manual-loop-to-comprehension, 3 stale
       `noqa` directives for rules no longer selected, 2 `RUF043` ambiguous
       `pytest.raises(match=...)` patterns needing `re.escape`).
+- [x] CI: `CodeQL` (Python + the workflow files themselves), `Dependency
+      Review` (blocks a PR introducing a dependency with a known CVE or a
+      GPL/AGPL license — a PR-time gate, not a duplicate of `pip-audit`'s
+      own post-merge/scheduled scan), `Actionlint` (semantic validation of
+      this repo's own workflow files), `Typos`, `Markdownlint`
+      (non-blocking first pass) and a `Link Check` (also on a weekly cron,
+      to catch link rot with no doc change at all) on every push/PR, a
+      weekly `OpenSSF Scorecard` run (feeds the README badge), and
+      `Dependabot` (`pip` + `github-actions`, with auto-merge for
+      patch/minor bumps once CI is green — major bumps always wait for a
+      human). A published GitHub Release gets a Sigstore-signed source
+      archive attached automatically (keyless `cosign`, no stored private
+      key) — satisfies Scorecard's Signed-Releases check.
+- [x] Fuzz testing (`atheris` via ClusterFuzzLite, `.clusterfuzzlite/` +
+      `cifuzz.yml`) for `module_risk.py`'s PHP-class/XML/GraphQL-schema
+      parsers and `composer_semver.satisfies` — all four read data that
+      ultimately comes from a scanned project's own `vendor/`/`app/code`
+      (including third-party extensions never written by this project's
+      author) or a package's own `composer.json`, so it's untrusted input,
+      not just test fixtures. Found and fixed two real bugs while setting
+      this up, before a single CI run: (1) `_blank_comments_and_strings`'s
+      old `(?:\\.|[^"\\])*`-style regex was a genuine ReDoS — confirmed
+      directly, a ~40KB `.php` file of alternating double-quote/backslash
+      characters with no real closing quote took ~9s (the engine retries
+      the same failed string-match from scratch at every quote character);
+      replaced with a linear-scan tokenizer, verified byte-identical to
+      the old regex's output on 50,000 randomly generated *well-formed*
+      samples (diverging only on malformed input that could never be real
+      PHP source). (2) `composer_semver._parse_version` let a bare
+      `ValueError` (CPython's own integer-string-length safety limit,
+      `sys.set_int_max_str_digits`, tripping on an absurdly long digit
+      string) escape instead of the documented `ConstraintError` — a
+      caller like `updates.check`, which only catches `ConstraintError`,
+      would have seen that propagate uncaught.

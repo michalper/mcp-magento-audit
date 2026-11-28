@@ -7,6 +7,8 @@
 [![CI](https://github.com/michalper/mcp-magento-audit/actions/workflows/ci.yml/badge.svg)](https://github.com/michalper/mcp-magento-audit/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/mcp-magento-audit.svg)](https://pypi.org/project/mcp-magento-audit/)
 [![michalper/mcp-magento-audit MCP server](https://glama.ai/mcp/servers/michalper/mcp-magento-audit/badges/score.svg)](https://glama.ai/mcp/servers/michalper/mcp-magento-audit)
+[![codecov](https://codecov.io/gh/michalper/mcp-magento-audit/graph/badge.svg)](https://codecov.io/gh/michalper/mcp-magento-audit)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/michalper/mcp-magento-audit/badge)](https://scorecard.dev/viewer/?uri=github.com/michalper/mcp-magento-audit)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue.svg)](pyproject.toml)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
@@ -160,6 +162,21 @@ ran at all, so a clean result elsewhere isn't mistaken for "everything was check
 
 Run `.venv/bin/pre-commit install` once to run all of the above (except
 `pip-audit`, which needs network access and stays CI-only) on every commit.
+
+CI also runs CodeQL, Dependency Review (blocks a PR introducing a dependency with a known
+CVE or a GPL/AGPL license), Actionlint, Typos, Markdownlint (non-blocking) and a Link Check
+on every push/PR, plus a weekly OpenSSF Scorecard run and Dependabot (with auto-merge for
+patch/minor bumps once CI is green). A published GitHub Release gets a Sigstore-signed
+source archive attached automatically.
+
+`module_risk.py`'s/`composer_semver.py`'s own parsers read untrusted input (a scanned
+project's `vendor/`/`app/code` can contain third-party code never written by this
+project's author) — `.clusterfuzzlite/` fuzzes them with [atheris](https://github.com/google/atheris)
+via [ClusterFuzzLite](https://github.com/google/clusterfuzzlite) on every push/PR and
+nightly (`.github/workflows/cifuzz.yml`). Already found and fixed one real bug before this
+was even wired into CI: a ReDoS in the old comment/string-blanking regex (replaced with a
+linear-scan tokenizer) and an uncaught `ValueError` (not the documented `ConstraintError`)
+from a version string long enough to trip CPython's integer-string-length limit.
 
 Architectural decisions are recorded in `docs/adr/`. See `CHANGELOG.md` for what
 changed in each release.

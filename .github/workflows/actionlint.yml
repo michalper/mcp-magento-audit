@@ -1,0 +1,35 @@
+name: Actionlint
+
+# Semantic validation of this repo's own workflow files — catches invalid
+# expression syntax, wrong input names, type mismatches, and (via its
+# shellcheck integration, pre-installed on the Ubuntu runner) real bugs in
+# `run:` blocks that yaml.safe_load alone (syntax-only) would never catch.
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - ".github/workflows/**"
+  pull_request:
+    paths:
+      - ".github/workflows/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  actionlint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Download actionlint
+        run: bash <(curl -sf https://raw.githubusercontent.com/rhysd/actionlint/v1.7.12/scripts/download-actionlint.bash) 1.7.12
+        shell: bash
+      - name: Check workflow files
+        run: ./actionlint -color
+        shell: bash

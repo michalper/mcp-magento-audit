@@ -31,7 +31,21 @@ def _parse_version(text: str) -> tuple[int, ...]:
     parts = text.split(".")
     if not text or not all(part.isdigit() for part in parts):
         raise ConstraintError(f"cannot parse version: {text!r}")
-    return tuple(int(part) for part in parts)
+    try:
+        return tuple(int(part) for part in parts)
+    except ValueError as e:
+        # Every part is already digit-only (checked above) — the only way
+        # int() still raises here is CPython's own integer-string-length
+        # safety limit (sys.set_int_max_str_digits, default 4300 digits)
+        # tripping on a pathological version string from an untrusted
+        # composer.lock entry. Not a real version number either way, so
+        # this is the same "cannot parse" outcome as above, just reached
+        # through a different stdlib exception — found by fuzzing, not a
+        # hypothetical: satisfies()'s own contract is to raise
+        # ConstraintError on anything unparsable, and a caller (e.g.
+        # updates.check) that only catches that would otherwise see this
+        # ValueError propagate uncaught.
+        raise ConstraintError(f"cannot parse version: {text!r}") from e
 
 
 def _pad(version: tuple[int, ...], length: int) -> tuple[int, ...]:
