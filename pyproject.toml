@@ -65,6 +65,7 @@ source = ["mcp_magento_audit"]
 
 [tool.coverage.report]
 skip_covered = false
+fail_under = 100
 
 [tool.bandit]
 exclude_dirs = ["tests", ".venv"]
