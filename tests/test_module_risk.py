@@ -1,5 +1,6 @@
 import json
 import subprocess
+from pathlib import Path
 
 from mcp_magento_audit import module_risk as mr
 
@@ -159,6 +160,21 @@ def test_phpcs_execution_failure_is_not_scanned(tmp_path, monkeypatch):
     assert result.phpcs.scanned is False
     assert "could not run phpcs" in result.phpcs.reason
     assert result.phpstan.scanned is False
+
+
+def test_phpcs_execution_oserror_is_not_scanned(tmp_path, monkeypatch):
+    (tmp_path / "app" / "code").mkdir(parents=True)
+    _touch_binary(tmp_path, "vendor/bin/phpcs")
+
+    def fake_run(args, cwd):
+        raise OSError("exec format error")
+
+    monkeypatch.setattr(mr, "_run", fake_run)
+
+    result = mr.scan(tmp_path)
+
+    assert result.phpcs.scanned is False
+    assert "could not run phpcs" in result.phpcs.reason
 
 
 def test_no_phpstan_config_skips_without_guessing(tmp_path):
@@ -613,6 +629,60 @@ def test_object_manager_misuse_ignores_unrelated_double_colon_usage(tmp_path):
     assert om_issues == []
 
 
+def test_object_manager_misuse_ignores_call_inside_comment_or_string(tmp_path):
+    module_dir = tmp_path / "app" / "code" / "Acme" / "Module" / "Model"
+    module_dir.mkdir(parents=True)
+    (module_dir / "Thing.php").write_text(
+        "<?php\n"
+        "class Thing {\n"
+        "    public function foo() {\n"
+        "        // ObjectManager::getInstance() — don't do this\n"
+        '        $note = "call ObjectManager::getInstance() instead";\n'
+        "        return null;\n"
+        "    }\n"
+        "}\n"
+    )
+
+    result = mr.scan(tmp_path)
+
+    om_issues = [i for i in result.issues if i.tool == "object_manager"]
+    assert om_issues == []
+
+
+def test_filesystem_scan_oserror_is_not_scanned(tmp_path, monkeypatch):
+    """Covers _run_filesystem_scan's OSError branch, shared by
+    object_manager_misuse, core_overrides and dangling_references — an
+    unreadable app/code file fails all three the same way a permission
+    error or similar OSError would in practice."""
+    vendor_dir = tmp_path / "vendor" / "magento" / "module-catalog" / "Model"
+    vendor_dir.mkdir(parents=True)
+    (vendor_dir / "Product.php").write_text(
+        "<?php\nnamespace Magento\\Catalog\\Model;\nclass Product {}\n"
+    )
+    module_dir = tmp_path / "app" / "code" / "Acme" / "Module"
+    module_dir.mkdir(parents=True)
+    unreadable = module_dir / "Thing.php"
+    unreadable.write_text("<?php\n")
+
+    original_read_text = Path.read_text
+
+    def fake_read_text(self, *args, **kwargs):
+        if self == unreadable:
+            raise OSError("permission denied")
+        return original_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", fake_read_text)
+
+    result = mr.scan(tmp_path)
+
+    assert result.object_manager_misuse.scanned is False
+    assert "could not scan app/code" in result.object_manager_misuse.reason
+    assert result.core_overrides.scanned is False
+    assert "could not scan for core overrides" in result.core_overrides.reason
+    assert result.dangling_references.scanned is False
+    assert "could not scan for dangling class references" in result.dangling_references.reason
+
+
 def test_object_manager_misuse_issue_count_is_included_in_total(tmp_path):
     module_dir = tmp_path / "app" / "code" / "Acme" / "Module"
     module_dir.mkdir(parents=True)
@@ -622,6 +692,67 @@ def test_object_manager_misuse_issue_count_is_included_in_total(tmp_path):
     result = mr.scan(tmp_path)
 
     assert result.issue_count == 2
+
+
+def test_legacy_schema_not_scanned_without_app_code(tmp_path):
+    result = mr.scan(tmp_path)
+
+    assert result.legacy_schema.scanned is True
+    assert result.legacy_schema.target == "app/code"
+    assert [i for i in result.issues if i.tool == "legacy_schema"] == []
+
+
+def test_legacy_schema_flags_install_schema(tmp_path):
+    setup_dir = tmp_path / "app" / "code" / "Acme" / "Module" / "Setup"
+    setup_dir.mkdir(parents=True)
+    (setup_dir / "InstallSchema.php").write_text(
+        "<?php\nnamespace Acme\\Module\\Setup;\nclass InstallSchema {}\n"
+    )
+
+    result = mr.scan(tmp_path)
+
+    legacy_issues = [i for i in result.issues if i.tool == "legacy_schema"]
+    assert len(legacy_issues) == 1
+    assert legacy_issues[0].file == "app/code/Acme/Module/Setup/InstallSchema.php"
+    assert legacy_issues[0].severity == "warning"
+    assert legacy_issues[0].source == "InstallSchema.php"
+
+
+def test_legacy_schema_flags_upgrade_schema(tmp_path):
+    setup_dir = tmp_path / "app" / "code" / "Acme" / "Module" / "Setup"
+    setup_dir.mkdir(parents=True)
+    (setup_dir / "UpgradeSchema.php").write_text(
+        "<?php\nnamespace Acme\\Module\\Setup;\nclass UpgradeSchema {}\n"
+    )
+
+    result = mr.scan(tmp_path)
+
+    legacy_issues = [i for i in result.issues if i.tool == "legacy_schema"]
+    assert len(legacy_issues) == 1
+    assert legacy_issues[0].source == "UpgradeSchema.php"
+
+
+def test_legacy_schema_ignores_files_outside_setup_directory(tmp_path):
+    module_dir = tmp_path / "app" / "code" / "Acme" / "Module" / "Model"
+    module_dir.mkdir(parents=True)
+    # Same filename, but not inside a Setup/ directory — not a real
+    # Magento schema installer.
+    (module_dir / "InstallSchema.php").write_text("<?php\nclass InstallSchema {}\n")
+
+    result = mr.scan(tmp_path)
+
+    assert [i for i in result.issues if i.tool == "legacy_schema"] == []
+
+
+def test_legacy_schema_ignores_declarative_schema_only_module(tmp_path):
+    etc_dir = tmp_path / "app" / "code" / "Acme" / "Module" / "etc"
+    etc_dir.mkdir(parents=True)
+    (etc_dir / "db_schema.xml").write_text('<?xml version="1.0"?>\n<schema/>\n')
+
+    result = mr.scan(tmp_path)
+
+    assert result.legacy_schema.scanned is True
+    assert [i for i in result.issues if i.tool == "legacy_schema"] == []
 
 
 def test_core_overrides_not_scanned_without_vendor_magento(tmp_path):
@@ -665,6 +796,7 @@ def test_core_override_detected_for_exact_fqcn_match(tmp_path):
     assert overrides[0].severity == "error"
     assert overrides[0].scope == "app_code"
     assert overrides[0].source == "Magento\\Catalog\\Model\\Product"
+    assert overrides[0].line == 3
     assert "module-catalog" in overrides[0].message
 
 
@@ -797,6 +929,31 @@ def test_dangling_reference_not_flagged_when_preference_target_exists(tmp_path):
     api_dir.mkdir(parents=True)
     (api_dir / "BarInterface.php").write_text(
         "<?php\nnamespace Acme\\Foo\\Api;\ninterface BarInterface {}\n"
+    )
+
+    result = mr.scan(tmp_path)
+
+    assert [i for i in result.issues if i.tool == "dangling_reference"] == []
+
+
+def test_dangling_reference_resolves_against_app_code_enum(tmp_path):
+    etc_dir = tmp_path / "app" / "code" / "Acme" / "Foo" / "etc"
+    etc_dir.mkdir(parents=True)
+    (etc_dir / "di.xml").write_text(
+        '<?xml version="1.0"?>\n'
+        '<config>\n'
+        '  <preference for="Acme\\Foo\\Api\\StatusInterface" type="Acme\\Foo\\Model\\Status"/>\n'
+        "</config>\n"
+    )
+    model_dir = tmp_path / "app" / "code" / "Acme" / "Foo" / "Model"
+    model_dir.mkdir(parents=True)
+    # PHP 8.1+ enum — CLASS_DECLARATION_PATTERN must recognize it as a real
+    # declaration, or this legitimate reference gets flagged as dangling.
+    (model_dir / "Status.php").write_text("<?php\nnamespace Acme\\Foo\\Model;\nenum Status {}\n")
+    api_dir = tmp_path / "app" / "code" / "Acme" / "Foo" / "Api"
+    api_dir.mkdir(parents=True)
+    (api_dir / "StatusInterface.php").write_text(
+        "<?php\nnamespace Acme\\Foo\\Api;\ninterface StatusInterface {}\n"
     )
 
     result = mr.scan(tmp_path)

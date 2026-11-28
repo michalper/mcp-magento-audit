@@ -1,12 +1,15 @@
 import json
 from pathlib import Path
 
+from mcp_magento_audit import upgrade_plan as up
 from mcp_magento_audit.composer import load_project
 from mcp_magento_audit.magento_versions import PhpRequirement
 from mcp_magento_audit.module_risk import Issue, ModuleRiskResult, ToolRun
 from mcp_magento_audit.outdated_packages import OutdatedPackage, OutdatedPackagesResult
+from mcp_magento_audit.php_compatibility import PhpCompatibilityResult
 from mcp_magento_audit.release_notes import ReleaseNotes
 from mcp_magento_audit.security_audit import Advisory, SecurityAuditResult
+from mcp_magento_audit.updates import UpdateCheck
 from mcp_magento_audit.upgrade_plan import build
 
 STORE = Path(__file__).parent / "fixtures" / "store"
@@ -119,6 +122,9 @@ def test_ready_stays_true_but_unverified_lists_missing_tools(tmp_path, monkeypat
     assert "phpcs" in joined
     assert "phpstan" in joined
     assert "rector" in joined
+    # No vendor/magento in this fixture, so core_overrides couldn't rule out
+    # an app/code override either — unverified, not silently "0 found".
+    assert "core_overrides" in joined
     assert "security_audit" in joined
     assert "outdated_packages" in joined
 
@@ -201,6 +207,7 @@ def test_vendor_scope_issues_do_not_produce_blockers(tmp_path, monkeypatch):
         object_manager_misuse=ToolRun(True, None, "app/code"),
         core_overrides=ToolRun(True, None, "app/code vs vendor/magento"),
         dangling_references=ToolRun(True, None, "app/code"),
+        legacy_schema=ToolRun(True, None, "app/code"),
         issue_count=1,
         issues=(vendor_issue,),
     )
@@ -214,3 +221,56 @@ def test_vendor_scope_issues_do_not_produce_blockers(tmp_path, monkeypatch):
     assert plan.ready is True
     assert plan.blockers == ()
     assert plan.module_risk.issues == (vendor_issue,)
+
+
+def test_unverified_signals_lists_every_unscanned_module_risk_check():
+    """Direct unit test of _unverified_signals for the module_risk checks
+    (vendor_phpcs, object_manager_misuse, core_overrides,
+    dangling_references, legacy_schema) that stay scanned=True under every
+    build() integration fixture elsewhere in this file — only an OSError
+    mid-scan (covered at the module_risk level in test_module_risk.py)
+    turns them scanned=False, so this pins the mapping without needing
+    one."""
+    update_check = UpdateCheck(
+        project_magento_version="2.4.7",
+        target_magento="2.4.7",
+        target_php="8.3",
+        target_magento_php_requirement="~8.3.0",
+        php_data_source="hardcoded",
+        packages=(),
+        summary={},
+        code_compatibility=PhpCompatibilityResult(
+            checked=True,
+            reason=None,
+            target_php="8.3",
+            changed_file_count=0,
+            changed_files=(),
+            changes=(),
+        ),
+    )
+    risk = ModuleRiskResult(
+        phpcs=ToolRun(True, None, "app/code"),
+        phpstan=ToolRun(True, None, "phpstan.neon"),
+        rector=ToolRun(True, None, "rector.php"),
+        vendor_phpcs=ToolRun(False, "vendor/bin/phpcs not found", ""),
+        vendor_packages=(),
+        object_manager_misuse=ToolRun(False, "could not scan app/code: boom", ""),
+        core_overrides=ToolRun(False, "no vendor/magento", ""),
+        dangling_references=ToolRun(False, "could not scan dangling references: boom", ""),
+        legacy_schema=ToolRun(False, "could not scan for legacy schema installers: boom", ""),
+        issue_count=0,
+        issues=(),
+    )
+    security = SecurityAuditResult(True, None, 0, ())
+    outdated = OutdatedPackagesResult(True, None, 0, ())
+
+    unverified = up._unverified_signals(update_check, risk, security, outdated)
+
+    names = {item.split(":", 1)[0] for item in unverified}
+    assert names == {
+        "vendor_phpcs",
+        "object_manager_misuse",
+        "core_overrides",
+        "dangling_references",
+        "legacy_schema",
+    }

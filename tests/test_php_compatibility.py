@@ -168,3 +168,18 @@ def test_execution_failure_is_not_checked(tmp_path, monkeypatch):
 
     assert result.checked is False
     assert "could not run rector" in result.reason
+
+
+def test_execution_oserror_is_not_checked(tmp_path, monkeypatch):
+    (tmp_path / "app" / "code").mkdir(parents=True)
+    _touch_binary(tmp_path, "vendor/bin/rector")
+
+    def fake_run(args, cwd):
+        raise OSError("exec format error")
+
+    monkeypatch.setattr(pc, "_run", fake_run)
+
+    result = pc.check(tmp_path, "8.3")
+
+    assert result.checked is False
+    assert "could not run rector" in result.reason

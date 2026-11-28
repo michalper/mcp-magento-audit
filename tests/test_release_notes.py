@@ -141,3 +141,84 @@ def test_fetch_falls_back_to_gh_token_env_var(monkeypatch):
     rn._fetch("https://api.github.com/repos/magento/magento2/releases/tags/2.4.7")
 
     assert captured["headers"]["Authorization"] == "Bearer other-sekret"
+
+
+def _releases_page(tag_names: list[str]) -> str:
+    return json.dumps([{"tag_name": name} for name in tag_names])
+
+
+def test_invalid_from_version_is_not_listed():
+    result = rn.release_notes_for_range("not-a-version", "2.4.7")
+
+    assert result.listed is False
+    assert "not-a-version" in result.reason
+
+
+def test_invalid_to_version_is_not_listed():
+    result = rn.release_notes_for_range("2.4.4", "not-a-version")
+
+    assert result.listed is False
+    assert "not-a-version" in result.reason
+
+
+def test_listing_failure_is_not_listed(monkeypatch):
+    monkeypatch.setattr(rn, "_fetch", _broken_fetch)
+
+    result = rn.release_notes_for_range("2.4.4", "2.4.7")
+
+    assert result.listed is False
+    assert "releases listing" in result.reason
+
+
+def test_range_is_filtered_sorted_and_excludes_from_version(monkeypatch):
+    monkeypatch.setattr(
+        rn,
+        "_fetch",
+        lambda url: _releases_page(["2.4.7", "2.4.4", "2.4.6", "2.4.5", "2.4.4-p1", "not-magento"]),
+    )
+    monkeypatch.setattr(
+        rn,
+        "release_notes_for_version",
+        lambda v: rn.ReleaseNotes(True, "live", f"https://example.test/{v}", None, None, None),
+    )
+
+    result = rn.release_notes_for_range("2.4.4", "2.4.6")
+
+    assert result.listed is True
+    assert result.versions == ("2.4.4-p1", "2.4.5", "2.4.6")
+    assert result.truncated is False
+    assert [r.url for r in result.releases] == [
+        "https://example.test/2.4.4-p1",
+        "https://example.test/2.4.5",
+        "https://example.test/2.4.6",
+    ]
+
+
+def test_patch_releases_sort_numerically_not_lexicographically(monkeypatch):
+    monkeypatch.setattr(
+        rn, "_fetch", lambda url: _releases_page(["2.4.4-p9", "2.4.4-p10", "2.4.4-p2"])
+    )
+    monkeypatch.setattr(
+        rn,
+        "release_notes_for_version",
+        lambda v: rn.ReleaseNotes(True, "live", None, None, None, None),
+    )
+
+    result = rn.release_notes_for_range("2.4.4", "2.4.5")
+
+    assert result.versions == ("2.4.4-p2", "2.4.4-p9", "2.4.4-p10")
+
+
+def test_range_beyond_cap_is_truncated(monkeypatch):
+    tags = [f"2.4.{i}" for i in range(1, rn.MAX_VERSIONS_IN_RANGE + 6)]
+    monkeypatch.setattr(rn, "_fetch", lambda url: _releases_page(tags))
+    monkeypatch.setattr(
+        rn,
+        "release_notes_for_version",
+        lambda v: rn.ReleaseNotes(True, "live", None, None, None, None),
+    )
+
+    result = rn.release_notes_for_range("2.4.0", "2.4.99")
+
+    assert result.truncated is True
+    assert len(result.versions) == rn.MAX_VERSIONS_IN_RANGE

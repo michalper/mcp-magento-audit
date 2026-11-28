@@ -2,9 +2,11 @@
 
 ## Tools
 
-All eight planned tools (`get_project_status`, `check_updates`, `scan_module_risk`,
+All eight originally-planned tools (`get_project_status`, `check_updates`, `scan_module_risk`,
 `audit_security`, `check_outdated_packages`, `fetch_release_notes`, `build_upgrade_plan`,
-`build_fleet_overview`) are done.
+`build_fleet_overview`) are done, plus five more added since (see below):
+`check_platform_requirements`, `list_package_licenses`, `audit_composer_patches`,
+`check_vcs_credential_exposure`, `fetch_release_notes_range`.
 
 - [x] Rector-based dead-code/quality checks in `scan_module_risk` (the project's own
       `rector.php`, as-is — not the PHP-version compatibility check, which
@@ -150,6 +152,70 @@ All eight planned tools (`get_project_status`, `check_updates`, `scan_module_ris
       conclusion as the `_isAllowed()` item: needs real domain understanding
       of *when* sequence actually matters, not reference-counting, so too
       false-positive-prone at the level this project operates.
+- [x] New tool `check_platform_requirements`: shells out to `composer
+      check-platform-reqs --format=json` — checks whether the PHP binary/
+      extensions actually visible to `composer` right now satisfy every
+      installed package's platform requirement. A different signal from
+      `check_updates`, which only compares *declared* `composer.lock`
+      version ranges against a *target* PHP version and never inspects
+      extensions at all; a project can declare `php: "*"` and still be
+      missing `ext-intl`. Only `missing`/`failed` entries are reported, not
+      every `success` one. Verified against a real `composer` install
+      (`check-platform-reqs`'s own human-readable preamble goes to stderr,
+      confirmed directly, so stdout needed no trimming before parsing; also
+      confirmed the top-level report is a JSON *array*, unlike every other
+      composer subcommand this project already shells out to, which return
+      an object).
+- [x] New tool `list_package_licenses`: shells out to `composer licenses
+      --format=json` — lists the declared license of every installed
+      package. Deliberately raw decision-support data, same stance as
+      everything else here ("this is a decision-support tool, not an
+      oracle"): whether a license is acceptable is a legal/business call,
+      not something this tool judges.
+- [x] New tool `audit_composer_patches`: pure JSON parsing (no subprocess)
+      of `composer.json`'s `extra.patches`/`extra.patches-file` — the
+      convention both `cweagans/composer-patches` and `vaimo/composer-
+      patches` use to declare a patch against a vendor package instead of
+      forking it outright. A real, concrete upgrade blocker invisible to
+      `composer.lock`/`audit_security`/`check_outdated_packages`. An
+      agency's own ad-hoc patch script (e.g. a postinstall shell step) has
+      no fixed shape to detect, so this reports zero patches rather than
+      guessing at one — same reasoning as every other "only the documented
+      convention, not a guess" decision in this file.
+- [x] New tool `check_vcs_credential_exposure`: `git ls-files` plus two
+      deliberately narrow, high-confidence patterns (an AWS access key ID,
+      a PEM private key header) scanned only over files git already
+      tracks under `app/code`, plus a direct check for `app/etc/env.php`
+      (DB password + crypt key) being tracked at all. Explicitly *not* a
+      generic entropy/secret scanner — broadening the pattern set would
+      trade away the near-zero false-positive bar every check in this file
+      is held to, for coverage this project has no real-world samples to
+      validate against yet.
+- [x] `scan_module_risk`: `legacy_schema` — an 8th check flagging `app/code`
+      modules still using `Setup/InstallSchema.php`/`Setup/UpgradeSchema.php`
+      (deprecated since Magento 2.3 in favor of declarative
+      `etc/db_schema.xml`). `severity="warning"`, informational only.
+      Unlike `core_overrides`/`dangling_references`/`object_manager_misuse`
+      above, this one has **not** been empirically verified against a real
+      Magento core checkout for its false-positive rate the same way those
+      were (no checkout was available when this was built) — the filename
+      pattern itself is unambiguous (these two classes only ever mean one
+      thing), but whether "still has one" reliably means "should migrate"
+      for every real agency module, the way it was checked for the
+      `_isAllowed()`/`<sequence>` items above, is still open. Flagged here
+      rather than silently assumed solid.
+- [x] New tool `fetch_release_notes_range`: every Magento version strictly
+      after `from_version` up to and including `to_version`, not just the
+      final tag — a multi-version jump (2.4.4 -> 2.4.7) can skip breaking
+      changes 2.4.5/2.4.6 introduced along the way otherwise. Reads the
+      real intermediate-version list from GitHub's own releases listing
+      (patch releases like `2.4.4-p1` don't fit a predictable `X.Y.Z`
+      pattern a caller could reconstruct), capped at 15 versions per call
+      to bound GitHub API usage on top of `fetch_release_notes`'s existing
+      per-version cache. Verified against the real `magento/magento2`
+      releases listing (195 tags as of this writing; patch-level sorting
+      handles `2.4.4-p9` < `2.4.4-p10` correctly, unlike a plain string
+      sort).
 
 ## Distribution
 

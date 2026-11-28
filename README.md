@@ -19,10 +19,11 @@ and Magento version**, **quality of custom modules**, and **dependency security*
 It answers the question that never stops coming up in Magento agencies:
 *"can we bump this client to a newer version, what's blocking it, and where do we start?"*
 
-> **Status: early stage.** Built on evenings/weekends. All eight planned tools
-> (`get_project_status`, `check_updates`, `scan_module_risk`, `audit_security`, `check_outdated_packages`,
-> `fetch_release_notes`, `build_upgrade_plan`, `build_fleet_overview`) are working. See `ROADMAP.md` for
-> what's next.
+> **Status: early stage.** Built on evenings/weekends. All thirteen tools (the original eight —
+> `get_project_status`, `check_updates`, `scan_module_risk`, `audit_security`, `check_outdated_packages`,
+> `fetch_release_notes`, `build_upgrade_plan`, `build_fleet_overview` — plus `check_platform_requirements`,
+> `list_package_licenses`, `audit_composer_patches`, `check_vcs_credential_exposure` and
+> `fetch_release_notes_range`) are working. See `ROADMAP.md` for what's next.
 
 ## How this differs from `composer audit`
 
@@ -135,10 +136,15 @@ ran at all, so a clean result elsewhere isn't mistaken for "everything was check
 |---|---|---|
 | `get_project_status` | **working** | Magento version, PHP requirement, package count, abandoned packages |
 | `check_updates` | **working** | per-package verdict against a target PHP/Magento version, plus a Rector-based check of whether the code itself would need changes |
-| `scan_module_risk` | **working** | scans code via `phpcs` (Magento2 coding standard), the project's own `phpstan`, and the project's own `rector.php` (dead code/quality) — plus a separate `phpcs` pass over third-party `vendor/` Magento modules (informational, not an upgrade blocker), a plain regex scan for `ObjectManager::getInstance()` misuse in `app/code` (not limited to `.phtml`, unlike the standard's own sniff), a core-override check (`app/code` classes that redeclare a `vendor/magento/*` class under the same FQCN — an upgrade blocker), and a dangling-reference check (`di.xml`/`events.xml`/`crontab.xml`/layout XML/`indexer.xml`/`schema.graphqls` naming a PHP class that no longer exists — informational) |
+| `scan_module_risk` | **working** | scans code via `phpcs` (Magento2 coding standard), the project's own `phpstan`, and the project's own `rector.php` (dead code/quality) — plus a separate `phpcs` pass over third-party `vendor/` Magento modules (informational, not an upgrade blocker), a plain regex scan for `ObjectManager::getInstance()` misuse in `app/code` (not limited to `.phtml`, unlike the standard's own sniff), a core-override check (`app/code` classes that redeclare a `vendor/magento/*` class under the same FQCN — an upgrade blocker), a dangling-reference check (`di.xml`/`events.xml`/`crontab.xml`/layout XML/`indexer.xml`/`schema.graphqls` naming a PHP class that no longer exists — informational), and a legacy-schema check (`app/code` modules still using `Setup/InstallSchema.php`/`UpgradeSchema.php` instead of declarative `db_schema.xml` — informational) |
 | `audit_security` | **working** | every installed package in `composer.lock` — core Magento, third-party `vendor/` extensions, dev dependencies — checked for known advisories via `composer audit` |
 | `check_outdated_packages` | **working** | every installed package checked against `composer outdated` for a newer available version — independent of known CVEs or target-version compatibility |
+| `check_platform_requirements` | **working** | every installed package checked against the PHP version/extensions actually visible to `composer` right now via `composer check-platform-reqs` — independent of `check_updates`'s declared-version comparison, which never looks at extensions |
+| `list_package_licenses` | **working** | the declared license of every installed package via `composer licenses` — raw decision-support data, not a compliance verdict |
+| `audit_composer_patches` | **working** | lists Composer patches declared against installed packages (`cweagans/composer-patches`/`vaimo/composer-patches` conventions) — a real, concrete thing that can block a vendor upgrade, invisible to `composer.lock` alone |
+| `check_vcs_credential_exposure` | **working** | checks git-tracked files for `app/etc/env.php` committed outright, or an AWS access key/PEM private key header in a tracked `app/code` file — two deliberately narrow, high-confidence patterns, not a generic secret scanner |
 | `fetch_release_notes` | **working** | release notes from `magento/magento2` GitHub Releases, **without answering from the model's memory** |
+| `fetch_release_notes_range` | **working** | release notes for every version between two given Magento versions (not just the final tag) — reads the real intermediate version list from GitHub instead of guessing a numbering scheme |
 | `build_upgrade_plan` | **working** | combines the other tools into a list of concrete blockers, with `ready=true` only once it's empty |
 | `build_fleet_overview` | **working** | triages many projects at once against a target PHP/Magento version ("which of these N stores can be upgraded today") via `check_updates` only — a fast first pass, not a replacement for `build_upgrade_plan` per project |
 

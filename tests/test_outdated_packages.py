@@ -114,6 +114,21 @@ def test_timeout_is_not_scanned(tmp_path, monkeypatch):
     assert "could not run composer outdated" in result.reason
 
 
+def test_oserror_is_not_scanned(tmp_path, monkeypatch):
+    (tmp_path / "composer.lock").write_text("{}")
+    monkeypatch.setattr(_process.shutil, "which", lambda name: "/usr/local/bin/composer")
+
+    def fake_run(args, cwd):
+        raise OSError("exec format error")
+
+    monkeypatch.setattr(op, "_run", fake_run)
+
+    result = op.check(tmp_path)
+
+    assert result.scanned is False
+    assert "could not run composer outdated" in result.reason
+
+
 def test_packages_beyond_cap_are_truncated_but_count_is_true_total(tmp_path, monkeypatch):
     (tmp_path / "composer.lock").write_text("{}")
     monkeypatch.setattr(_process.shutil, "which", lambda name: "/usr/local/bin/composer")

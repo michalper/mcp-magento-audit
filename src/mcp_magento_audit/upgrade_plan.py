@@ -121,6 +121,8 @@ def _unverified_signals(
         unverified.append(f"core_overrides: {risk.core_overrides.reason}")
     if not risk.dangling_references.scanned:
         unverified.append(f"dangling_references: {risk.dangling_references.reason}")
+    if not risk.legacy_schema.scanned:
+        unverified.append(f"legacy_schema: {risk.legacy_schema.reason}")
     if not security.scanned:
         unverified.append(f"security_audit: {security.reason}")
     if not outdated.scanned:

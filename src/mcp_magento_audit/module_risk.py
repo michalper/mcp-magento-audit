@@ -76,6 +76,20 @@ bare non-namespaced placeholder reference — not confident enough yet in the
 zero-false-positive rate on arbitrary agency code to block an upgrade on it.
 Also pure Python, no subprocess.
 
+An eighth check (`legacy_schema`) flags `app/code` modules still using the
+procedural `Setup/InstallSchema.php`/`Setup/UpgradeSchema.php` classes to
+define their database schema — deprecated since Magento 2.3 in favor of a
+declarative `etc/db_schema.xml`, and a common source of friction on later
+upgrades (no automatic schema diffing/rollback, no `bin/magento setup:db:
+declaration:generate-whitelist` support). `severity="warning"`, not an
+`upgrade_plan` blocker: the file working today doesn't mean it's broken,
+just that it's on a deprecated path. Plain filename matching under each
+module's own `Setup/` directory, no subprocess — doesn't attempt to
+distinguish "still needed for something declarative schema genuinely can't
+express" from "never migrated", the same reason `<sequence>`-completeness
+was declined above: that distinction needs reading what the class actually
+does, not just that it exists.
+
 `issue_count` on the result is always the true total found by each tool;
 the `issues` list itself is capped per tool (`MAX_STORED_ISSUES_PER_TOOL`) so
 one badly-neglected module can't blow up the result size while still
@@ -114,7 +128,8 @@ PHPSTAN_CONFIG_FILE_NAMES = ("phpstan.neon", "phpstan.neon.dist", "phpstan.dist.
 RECTOR_CONFIG_FILE_NAMES = ("rector.php",)
 OBJECT_MANAGER_PATTERN = re.compile(r"\bObjectManager\s*::\s*getInstance\s*\(")
 OBJECT_MANAGER_FILE_EXTENSIONS = (".php", ".phtml")
-CLASS_DECLARATION_PATTERN = re.compile(r"\b(?:class|interface|trait)\s+(\w+)")
+LEGACY_SCHEMA_FILE_NAMES = ("InstallSchema.php", "UpgradeSchema.php")
+CLASS_DECLARATION_PATTERN = re.compile(r"\b(?:class|interface|trait|enum)\s+(\w+)")
 NAMESPACE_DECLARATION_PATTERN = re.compile(r"^\s*namespace\s+([\w\\]+)\s*;", re.MULTILINE)
 # "extends"/"implements" immediately after "class" is PHP anonymous-class
 # syntax (`new class extends Foo`), not a named declaration — both are
@@ -128,6 +143,19 @@ COMMENT_OR_STRING_PATTERN = re.compile(
     r'|"(?:\\.|[^"\\])*"',
     re.DOTALL,
 )
+
+
+def _blank_comments_and_strings(text: str) -> str:
+    """Replaces every comment/string-literal match with just the newlines it
+    contained (dropping everything else in it) — so code like `// see class
+    Foo` or a `"...class Foo..."` string literal doesn't get mistaken for a
+    real declaration, while every later match's `text.count("\\n", 0, pos)`
+    still lands on the same line number as in the original file (a plain
+    `.sub(" ", text)` would collapse a multi-line comment/string's embedded
+    newlines and throw that off)."""
+    return COMMENT_OR_STRING_PATTERN.sub(lambda m: "\n" * m.group().count("\n"), text)
+
+
 # (tag, attributes-that-name-a-PHP-class) pairs this checks — the handful of
 # Magento XML dialects empirically verified against real core (di.xml
 # preference/plugin, events.xml observer, crontab.xml job, layout XML
@@ -182,6 +210,7 @@ class ModuleRiskResult:
     object_manager_misuse: ToolRun
     core_overrides: ToolRun
     dangling_references: ToolRun
+    legacy_schema: ToolRun
     issue_count: int
     issues: tuple[Issue, ...]
 
@@ -483,7 +512,8 @@ def _scan_object_manager_misuse(project_path: Path) -> tuple[ToolRun, tuple[Issu
             if f.is_file()
         ]
         for file_path in files:
-            text = file_path.read_text(encoding="utf-8", errors="replace")
+            raw_text = file_path.read_text(encoding="utf-8", errors="replace")
+            text = _blank_comments_and_strings(raw_text)
             for match in OBJECT_MANAGER_PATTERN.finditer(text):
                 line = text.count("\n", 0, match.start()) + 1
                 issues.append(
@@ -509,14 +539,50 @@ def _scan_object_manager_misuse(project_path: Path) -> tuple[ToolRun, tuple[Issu
     )
 
 
-def _declared_classes(file_path: Path) -> list[tuple[str, str]]:
-    """Returns (fqcn, class_name) pairs declared in a PHP file — one
+def _scan_legacy_schema(project_path: Path) -> tuple[ToolRun, tuple[Issue, ...]]:
+    target_dir = project_path / "app" / "code"
+    if not target_dir.is_dir():
+        return ToolRun(scanned=True, reason=None, target=FALLBACK_TARGET), ()
+
+    def _scan() -> tuple[Issue, ...]:
+        issues: list[Issue] = []
+        for file_name in LEGACY_SCHEMA_FILE_NAMES:
+            for file_path in target_dir.rglob(f"Setup/{file_name}"):
+                if not file_path.is_file():
+                    continue
+                issues.append(
+                    Issue(
+                        tool="legacy_schema",
+                        file=_relative(str(file_path), project_path),
+                        line=1,
+                        severity="warning",
+                        source=file_name,
+                        message=(
+                            f"{file_name} uses the procedural schema-installation API, "
+                            "deprecated since Magento 2.3 in favor of a declarative "
+                            "etc/db_schema.xml — migrate to avoid friction on later upgrades."
+                        ),
+                        scope="app_code",
+                    )
+                )
+        return tuple(issues)
+
+    return _run_filesystem_scan(
+        target=FALLBACK_TARGET,
+        failure_label="could not scan for legacy schema installers",
+        scan=_scan,
+    )
+
+
+def _declared_classes(file_path: Path) -> list[tuple[str, str, int]]:
+    """Returns (fqcn, class_name, line) triples declared in a PHP file — one
     namespace per file is assumed (Magento's own PSR-4 convention), applied
-    to every class/interface/trait keyword found in it. Comments and string
-    literals are blanked out first so text like `// see class Foo` or a
-    `"...class Foo..."` string doesn't get mistaken for a real declaration."""
+    to every class/interface/trait/enum keyword found in it. Comments and
+    string literals are blanked out first so text like `// see class Foo` or
+    a `"...class Foo..."` string doesn't get mistaken for a real
+    declaration."""
     raw_text = file_path.read_text(encoding="utf-8", errors="replace")
-    text = COMMENT_OR_STRING_PATTERN.sub(" ", raw_text)
+    text = _blank_comments_and_strings(raw_text)
     namespace_match = NAMESPACE_DECLARATION_PATTERN.search(text)
     namespace = namespace_match.group(1) if namespace_match else ""
     declared = []
@@ -525,12 +591,13 @@ def _declared_classes(file_path: Path) -> list[tuple[str, str]]:
         if name in NOT_A_CLASS_NAME:
             continue
         fqcn = f"{namespace}\\{name}" if namespace else name
-        declared.append((fqcn, name))
+        line = text.count("\n", 0, match.start()) + 1
+        declared.append((fqcn, name, line))
     return declared
 
 
 class PhpClassScan(NamedTuple):
-    by_name: dict[str, list[tuple[str, Path]]]
+    by_name: dict[str, list[tuple[str, Path, int]]]
     fqcns: set[str]
 
 
@@ -552,15 +619,15 @@ def _scan_php_classes(root: Path, index_under: Path | None = None) -> PhpClassSc
     nonexistent `root` yields no files at all (`rglob` on a missing
     directory simply produces nothing), same as the caller not asking for a
     scan in the first place."""
-    index: dict[str, list[tuple[str, Path]]] = {}
+    index: dict[str, list[tuple[str, Path, int]]] = {}
     fqcns: set[str] = set()
     for php_file in root.rglob("*.php"):
         if not php_file.is_file():
             continue
-        for fqcn, name in _declared_classes(php_file):
+        for fqcn, name, line in _declared_classes(php_file):
             fqcns.add(fqcn)
             if index_under is None or index_under in php_file.parents:
-                index.setdefault(name, []).append((fqcn, php_file))
+                index.setdefault(name, []).append((fqcn, php_file, line))
     return PhpClassScan(index, fqcns)
 
 
@@ -588,17 +655,17 @@ def _scan_core_overrides(
 
         issues: list[Issue] = []
         for name, app_entries in app_index.items():
-            for fqcn, app_file in app_entries:
+            for fqcn, app_file, line in app_entries:
                 # vendor_index was built with index_under=vendor_magento_dir,
                 # so every entry here is already under vendor/magento.
-                for vendor_fqcn, vendor_file in vendor_index.get(name, ()):
+                for vendor_fqcn, vendor_file, _vendor_line in vendor_index.get(name, ()):
                     if vendor_fqcn != fqcn:
                         continue
                     issues.append(
                         Issue(
                             tool="core_override",
                             file=_relative(str(app_file), project_path),
-                            line=1,
+                            line=line,
                             severity="error",
                             source=fqcn,
                             message=(
@@ -754,18 +821,23 @@ def scan(project_path: Path, project: Project | None = None) -> ModuleRiskResult
     vendor_dir = project_path / "vendor"
     vendor_magento_dir = vendor_dir / "magento"
 
-    # All 7 checks are independent of one another (each only reads from
+    # All 8 checks are independent of one another (each only reads from
     # project_path), so they run concurrently rather than strictly in
     # sequence — the 3 subprocess-based checks release the GIL while
     # waiting on phpcs/phpstan/rector, and the pure-Python regex/XML scans
     # don't contend with them, matching the fan-out already used by
-    # upgrade_plan.build()/fleet.overview().
-    with ThreadPoolExecutor(max_workers=9) as executor:
+    # upgrade_plan.build()/fleet.overview(). core_overrides/dangling_references
+    # block (inside their own worker thread) on app_classes_future/
+    # vendor_classes_future, both submitted to this *same* pool — max_workers
+    # must stay comfortably above the number of tasks submitted below (10
+    # today) or a future addition here could deadlock a saturated pool.
+    with ThreadPoolExecutor(max_workers=16) as executor:
         phpcs_future = executor.submit(_run_phpcs, project_path)
         phpstan_future = executor.submit(_run_phpstan, project_path)
         rector_future = executor.submit(_run_rector, project_path)
         vendor_phpcs_future = executor.submit(_run_vendor_phpcs, project_path, project)
         object_manager_future = executor.submit(_scan_object_manager_misuse, project_path)
+        legacy_schema_future = executor.submit(_scan_legacy_schema, project_path)
 
         # core_overrides and dangling_references both need every PHP class
         # declared under app/code and vendor/ — computed once here and
@@ -792,6 +864,7 @@ def scan(project_path: Path, project: Project | None = None) -> ModuleRiskResult
         object_manager_run, object_manager_issues = object_manager_future.result()
         core_overrides_run, core_overrides_issues = core_overrides_future.result()
         dangling_references_run, dangling_references_issues = dangling_references_future.result()
+        legacy_schema_run, legacy_schema_issues = legacy_schema_future.result()
 
     issue_count = (
         len(phpcs_issues)
@@ -801,6 +874,7 @@ def scan(project_path: Path, project: Project | None = None) -> ModuleRiskResult
         + len(object_manager_issues)
         + len(core_overrides_issues)
         + len(dangling_references_issues)
+        + len(legacy_schema_issues)
     )
     issues = (
         _cap(phpcs_issues)
@@ -810,6 +884,7 @@ def scan(project_path: Path, project: Project | None = None) -> ModuleRiskResult
         + _cap(object_manager_issues)
         + _cap(core_overrides_issues)
         + _cap(dangling_references_issues)
+        + _cap(legacy_schema_issues)
     )
 
     return ModuleRiskResult(
@@ -821,6 +896,7 @@ def scan(project_path: Path, project: Project | None = None) -> ModuleRiskResult
         object_manager_misuse=object_manager_run,
         core_overrides=core_overrides_run,
         dangling_references=dangling_references_run,
+        legacy_schema=legacy_schema_run,
         issue_count=issue_count,
         issues=issues,
     )
