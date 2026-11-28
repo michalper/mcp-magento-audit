@@ -16,6 +16,12 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+      # Scorecard's Pinned-Dependencies check flags this pip install as
+      # unpinned. It installs this repo's own source (editable) plus the
+      # dev toolchain declared in pyproject.toml's [dev] extra; hash-pinning
+      # the whole dev dependency tree would mean maintaining a separate
+      # lockfile just for Scorecard, with no real security benefit here
+      # since this only ever runs against this commit's own code in CI.
       - run: pip install -e ".[dev]"
       - name: Tests
         run: python -m pytest --cov --cov-report=xml --cov-report=term -q

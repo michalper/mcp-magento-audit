@@ -8,6 +8,10 @@ FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0
 
 WORKDIR /app
 COPY . .
+# Scorecard's Pinned-Dependencies check flags this as an unpinned pip
+# install, but it's installing the local source tree (this repo's own
+# code, already fixed by the checked-out commit), not a floating external
+# package -- there's no upstream version or hash to pin here.
 RUN pip install --no-cache-dir .
 
 ENTRYPOINT ["mcp-magento-audit"]
