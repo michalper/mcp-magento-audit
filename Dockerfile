@@ -4,7 +4,7 @@
 # reason when run from inside this container. See README.md's
 # "Projects that develop inside Docker/DDEV/Warden/Lando" section for
 # MCP_MAGENTO_AUDIT_EXEC_PREFIX, which exists for exactly this situation.
-FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
 
 WORKDIR /app
 COPY . .
